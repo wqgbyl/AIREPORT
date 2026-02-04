@@ -1,14 +1,14 @@
 // api/ai-report.js
 export default async function handler(req, res) {
-  // ✅ 强制 CORS：无论成功/失败都要先写头
+  // ✅ 无论成功/失败，先设置 CORS 头，避免浏览器报 CORS missing
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("Access-Control-Max-Age", "86400");
 
-  if (req.method === "OPTIONS") {
-    return res.status(204).end();
-  }
+  // ✅ 处理预检请求
+  if (req.method === "OPTIONS") return res.status(204).end();
+
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
@@ -20,12 +20,13 @@ export default async function handler(req, res) {
     const apiKey = process.env.DEEPSEEK_API_KEY;
     if (!apiKey) return res.status(500).json({ error: "Missing DEEPSEEK_API_KEY on server" });
 
-    // ✅ 给上游请求加超时，避免 Vercel 卡到 504
+    // ✅ 给上游加超时，避免 Vercel 卡到 504（平台超时会丢 CORS）
     const controller = new AbortController();
     const timeoutMs = 20000; // 20 秒
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     const upstream = "https://api.deepseek.com/chat/completions";
+
     const resp = await fetch(upstream, {
       method: "POST",
       headers: {
@@ -34,11 +35,11 @@ export default async function handler(req, res) {
       },
       body: JSON.stringify({
         model: "deepseek-chat",
+        temperature: 0.4,
         messages: [
           {
             role: "system",
-            content:
-              "你是一个双簧管音色、音高、节奏、张力、调性综合分析助手。输出结构化、可操作的练习建议。",
+            content: "你是一个双簧管音色、音高、节奏、张力、调性综合分析助手。输出结构化、可操作的练习建议。",
           },
           {
             role: "user",
@@ -50,7 +51,6 @@ export default async function handler(req, res) {
               `analysis=${JSON.stringify(analysis)}`,
           },
         ],
-        temperature: 0.4,
       }),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
@@ -63,15 +63,9 @@ export default async function handler(req, res) {
     const data = await resp.json();
     const reportText = data?.choices?.[0]?.message?.content ?? "";
 
-    return res.status(200).json({
-      ok: true,
-      report: reportText,
-      usage: data?.usage,
-      model: data?.model,
-    });
+    return res.status(200).json({ ok: true, report: reportText, usage: data?.usage, model: data?.model });
   } catch (e) {
-    // ✅ 即使异常也会带 CORS（因为头已经先 set 了）
-    const msg = String(e?.name === "AbortError" ? "Upstream timeout" : e);
+    const msg = e?.name === "AbortError" ? "Upstream timeout" : String(e);
     return res.status(500).json({ error: "Server error", detail: msg });
   }
 }
